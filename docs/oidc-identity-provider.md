@@ -24,11 +24,11 @@ not connect to or configure an external identity provider.
    A private deployment can use an explicit server-side CA bundle path. TLS
    verification is always enabled.
 3. Choose the role catalogue source and signed ID-token role claim path. Save
-   settings, then use **Test saved connection**. That test checks discovery,
+   settings, then use **Test Saved Connections**. That test checks discovery,
    signing-key availability and the configured catalogue/import access. The
    application secret and actual user claims are verified by a real sign-in;
    a connection test does not claim those have succeeded.
-4. Click **Sync roles** to fetch, validate and apply the complete role catalogue
+4. Click **Sync Roles** to fetch, validate and apply the complete role catalogue
    in one operation. For generic OIDC, this syncs the manually entered catalogue.
    New local roles have no card permissions and their mappings are disabled.
    Imported roles show `oidc:` followed by the original provider role name throughout
@@ -61,6 +61,287 @@ sessions continue to use their existing authentication rules.
 > transactions and other callback validation failures can also cause that code.
 > This setup was confirmed against the local Windows installation: changing
 > SameSite from Strict to Lax resolved the Keycloak callback failure.
+
+## Full Keycloak setup walkthrough
+
+This walkthrough records the setup used for the successful Windows eelKit
+browser sign-in against Keycloak hosted on FreeBSD. All configuration is through
+the Keycloak Admin Console and eelKit WebUI. Replace these example values for
+another installation:
+
+| Item | Example |
+|---|---|
+| eelKit base URL | `http://eelkit.localhost/` |
+| Keycloak realm | `sandpit-test` |
+| Realm issuer | `https://keycloak-freebsd.lab.elstone.net:8443/realms/sandpit-test` |
+| User sign-in client | `eelkit` |
+| Role-import service client | `eelkit-role-import` |
+| Application client roles | `reader`, `editor` |
+
+### 1. Prepare eelKit's URL and session cookies
+
+Keep a working local administrator session open throughout setup.
+
+1. In **Settings → Web Environment**, set **External Base Web URL** to
+   `http://eelkit.localhost/` for this local installation.
+2. In **Settings → Application Settings → Session cookies**, set **SameSite
+   policy** to **Lax** and save. Leave **Secure cookie** on **Auto** for local
+   HTTP; use Secure cookies for deployed HTTPS installations.
+3. After changing the cookie policy, close and reopen the private browser window
+   used for testing so that it receives a fresh session cookie.
+
+> **Warning:** SameSite **Strict** was the cause of the callback failure in the
+> tested setup. A passing connection test does not check browser cookie behaviour.
+> Do this step before the first browser sign-in; see the warning under Manual setup.
+
+### 2. Create the user sign-in client
+
+Select **sandpit-test** in the Keycloak realm selector. A console URL such as
+`/admin/master/console/#/sandpit-test/clients` still selects the `sandpit-test`
+realm; the console's `/master/` prefix is not the application's realm issuer.
+
+Open **Clients → Create client**. Choose **OpenID Connect**, enter client ID
+`eelkit`, then click **Next**. On **Capability config**, set:
+
+| Option | Setting |
+|---|---|
+| Client authentication | On |
+| Authorization | Off |
+| Standard flow | On |
+| Direct access grants | Off |
+| Implicit flow | Off |
+| Service account roles | Off |
+| Standard Token Exchange | Off |
+| JWT Authorization Grant | Off |
+| OAuth 2.0 Device Authorization Grant | Off |
+| OIDC CIBA Grant | Off |
+| Require PKCE | On; require S256 if a method selector is available |
+| Require DPoP bound tokens | Off |
+
+Click **Next** and enter the login settings:
+
+| Field | Value |
+|---|---|
+| Root URL | `http://eelkit.localhost/` |
+| Home URL | `http://eelkit.localhost/` |
+| Valid redirect URIs | `http://eelkit.localhost/?auth_action=oidc_callback` |
+| Valid post logout redirect URIs | `http://eelkit.localhost/?auth_action=oidc_logout_callback` |
+| Web origins | Leave blank; eelKit performs the OIDC exchange in server-side PHP |
+
+Use the exact redirect URIs displayed by eelKit, without wildcards. Save the
+client. Ensure its ID-token signature algorithm is **RS256**, and leave ID-token
+encryption disabled. If PKCE is configured under advanced settings in your
+Keycloak version, require **S256** there.
+
+Open **Credentials**. Keep **Client Authenticator** as **Client Id and Secret**;
+**Allowed authentication method: Any** supports the setup below. Copy **Client
+Secret** directly into eelKit's **Application client secret** field. The
+**Registration access token** is not needed. Do not paste either client secret
+into documentation, chat or source control.
+
+### 3. Create client roles, assign a user and add the ID-token mapper
+
+Under **Clients → eelkit → Roles**, click **Create role**, enter `reader` and
+save. Repeat to create `editor`. Each form creates one role. These must be
+application **client roles**, rather than unrelated realm roles.
+
+Under **Users → your test user → Role mapping → Assign role**, filter by clients
+and assign **eelkit → reader** (or another application role). For a new test user,
+also configure their login credentials under **Credentials**.
+
+Under the user's **Details**, enter a valid email and set **Email verified** to
+**On** once the address has been verified, then save. The tested example was
+`test-user@example.internal`. Use an email that does not already belong to a
+local eelKit account: eelKit does not link accounts by email.
+
+Under **Clients → eelkit → Client scopes**, confirm **email** is assigned as a
+**Default** scope. Its email and email-verified mappers must include claims in the
+ID token. eelKit requests `openid profile email` automatically.
+
+For the role mapper, open **Clients → eelkit → Client scopes → eelkit-dedicated →
+Mappers**. If it displays **No mappers**, click **Configure a new mapper**.
+Otherwise use **Add mapper → By configuration**. Select **User Client Role** and
+enter:
+
+| Mapper field | Value |
+|---|---|
+| Name | `eelkit-client-roles` |
+| Client ID | Click **Select client** and choose `eelkit` |
+| Client Role prefix | Leave blank |
+| Multivalued | On |
+| Token Claim Name | `resource_access.eelkit.roles` |
+| Claim JSON Type | String |
+| Add to ID token | On |
+| Add to access token | Off |
+| Add to lightweight access token | Off |
+| Add to userinfo | Off |
+| Add to token introspection | Off |
+
+Save. Use the literal client ID in this mapper's claim name. In eelKit, use
+`resource_access.{client_id}.roles`; eelKit substitutes `{client_id}` itself.
+Multivalued must stay On so a single role is still represented as an array.
+The relevant ID-token claims should have this shape:
+
+```json
+{
+  "email": "test-user@example.internal",
+  "email_verified": true,
+  "resource_access": {
+    "eelkit": {
+      "roles": ["reader"]
+    }
+  }
+}
+```
+
+This is an illustrative claim fragment, not a complete token. Keycloak's
+[User Client Role mapper reference](https://www.keycloak.org/admin-api/protocol-mappers)
+describes the mapper fields. If you restrict role scope mappings, ensure the
+application roles are included in the client's effective scope.
+
+### 4. Create the read-only role-import client
+
+Create another **OpenID Connect** client in the same realm, with client ID
+`eelkit-role-import`. On **Capability config**, set **Client authentication** and
+**Service account roles** to **On**. Set **Authorization**, **Standard flow**,
+**Direct access grants**, **Implicit flow**, all other grants, **Require PKCE**
+and **Require DPoP bound tokens** to **Off**. Leave the login URL fields blank
+and save.
+
+1. Open this client's **Service account roles → Assign role**.
+2. Filter by clients, find **realm-management**, and assign **view-clients only**.
+   Do **not** assign `manage-realm`, `realm-admin` or user/write-management roles.
+3. Open **Client scopes → Add client scope**, select **kc-admin-api**, and add it
+   as **Default**. eelKit also requests this scope explicitly. This was required
+   in the tested Keycloak 26.8.2 lab; see Keycloak's
+   [Admin REST API access requirements](https://www.keycloak.org/docs/latest/server_admin/index.html#_accessing_admin_rest_api).
+4. Open **Credentials**, keep **Client Id and Secret** and **Allowed
+   authentication method: Any**, and copy this client's secret into eelKit's
+   **Import client secret** field.
+
+> **Permission boundary:** `view-clients` allows reading metadata for other
+> clients in the realm. It is not limited to the `eelkit` client. The importer
+> must remain a separate service client with its own secret.
+
+### 5. Trust the Keycloak HTTPS certificate
+
+If Keycloak's certificate already chains to a CA trusted by PHP, leave **Private
+CA bundle path on this server** blank. PHP's trust configuration may differ from
+the browser's, particularly on Windows.
+
+For an internal CA, obtain the root CA certificate and any required issuing
+intermediates in PEM/Base-64 format. For a truly self-signed server certificate,
+use that certificate as the explicit trust anchor. Verify it through a trusted
+channel before trusting it. The hostname and certificate validity dates must
+still be correct.
+
+Save the certificate bundle on the machine running eelKit, for example:
+
+```text
+C:\Users\James\Documents\eelKit\secure\keycloak-ca-bundle.pem
+```
+
+The file contains one or more `-----BEGIN CERTIFICATE-----` blocks, not private
+keys, and must be readable by the PHP/web-server account. Enter its absolute path
+in eelKit's CA bundle field. On FreeBSD, use the equivalent server-side path.
+TLS verification stays enabled. A cURL 60 error indicates certificate
+verification failed; it does not necessarily mean the client secret is wrong.
+
+### 6. Save the provider settings in eelKit
+
+Open **Settings → OIDC Identity Provider** and enter:
+
+| Field | Example value |
+|---|---|
+| Role catalogue adapter | Keycloak Admin API |
+| Token endpoint client authentication | `client_secret_basic` |
+| Display label | Your preferred provider sign-in label |
+| Signed ID-token role claim path | `resource_access.{client_id}.roles` |
+| Exact HTTPS issuer URL | `https://keycloak-freebsd.lab.elstone.net:8443/realms/sandpit-test` |
+| Application client ID | `eelkit` |
+| Application client secret | Secret from **eelkit → Credentials** |
+| Keycloak read-only import client ID | `eelkit-role-import` |
+| Import client secret | Secret from **eelkit-role-import → Credentials** |
+| Private CA bundle path on this server | Absolute bundle path from step 5, if needed |
+| Additional approved HTTPS endpoint origins | Leave blank when endpoints use the issuer's origin |
+| External session maximum | `900` seconds, or a shorter permitted duration |
+| Unmapped User Policy | Deny |
+
+The issuer is the realm URL, not the Admin Console URL, discovery-document URL
+or token endpoint. Preserve its exact scheme, hostname, port and any deployment
+prefix. Check the realm's discovery document if uncertain about the issuer.
+
+Set **Configuration options** as follows for automatic first-login account
+creation:
+
+| Checkbox | Setting |
+|---|---|
+| Explicitly clear application client secret | Unchecked |
+| Explicitly clear import client secret | Unchecked |
+| Create eligible external-only users at first sign-in | Checked |
+
+The two clear checkboxes delete saved secrets; they are not enable switches.
+Blank secret inputs preserve existing secrets. The generic manual role catalogue
+is hidden for the Keycloak adapter and is not used for this setup.
+
+Click **Save Provider Configuration**. Saving disables OIDC sign-in and
+invalidates the previous saved connection test, including when changing only
+the account-creation checkbox.
+
+### 7. Test, sync and enable role mappings
+
+1. Click **Test Saved Connections** in **Saved Connection Test**. It must show
+   **Passed**. This checks discovery, signing keys and import access; it does not
+   prove the application secret or actual user token claims work.
+2. Click **Sync Roles** in **Last Successful Import**. The Imported role mappings
+   table is always visible, but contains zero role entries until a successful
+   sync imports roles.
+3. Enable each required mapping, select its local target role, and enter a unique
+   priority. For example, use editor priority `1` and reader priority `2`.
+4. Click **Save Mappings**. Importing alone does not enable a mapping.
+5. Use **Edit local role/card permissions** to grant the chosen local roles the
+   cards users should access. Newly imported local roles have no card permissions.
+6. Click **Enable OIDC Sign-In** in **Status**.
+
+With **Unmapped User Policy: Deny**, at least one available mapping must be
+enabled before sign-in can be enabled. Role-card grants and enabled provider
+mappings are separate settings. When a user has multiple matching provider roles,
+only the mapping with the lowest priority number wins; permissions are not
+combined. External mappings cannot target the built-in Admin role.
+
+Run **Sync Roles** again after provider role changes; there is no automatic
+background catalogue synchronization. Existing grants survive ordinary imports,
+while missing roles have their mappings disabled.
+
+### 8. Test a real sign-in and troubleshoot
+
+Keep the local administrator session open. In a fresh private browser window,
+visit `http://eelkit.localhost/`, click the provider sign-in button, and log in
+with the Keycloak user assigned an application role. Confirm the browser returns
+to eelKit and that the mapped local role grants the expected cards.
+
+| Symptom or diagnostic | Check or correction |
+|---|---|
+| `OIDC TLS/network request failed (cURL 60)` | Check the CA bundle, server chain, certificate hostname and validity. Save any updated provider configuration and retest. |
+| `Test the saved configuration and enable a positive role mapping before enabling sign-in.` | The current saved configuration must pass its test. With Deny selected, enable an available mapping, set its priority and save mappings. |
+| `New user creation not enabled in {Application Name}.` | Enable first-sign-in account creation, save provider configuration, retest and re-enable sign-in. |
+| Audit reason `invalid_callback_transaction` | Check SameSite Lax and start a fresh session/login. Also check transaction expiry, reused callbacks and configuration changes during sign-in. |
+| Audit reason `verified_email_required` | Include a valid email and boolean `email_verified: true` in the ID token. |
+| Audit reason `application_roles_missing` or `application_roles_malformed` | Check the ID-token mapper, Multivalued setting, role assignments and eelKit claim path. |
+| Audit reason `no_matching_role_mapping` | Enable and save a mapping for the exact role name in the token, or deliberately configure a restricted default role. Empty role claims are always denied. |
+| Audit reason `local_email_conflict` | Use a separate test email; automatic linking to an existing local account is forbidden. |
+
+Callback errors include a reference that identifies the corresponding
+`identity_audit` entry. Diagnostics record a stage and a fixed reason code;
+they do not record authorization codes, tokens or client secrets. Do not share
+callback URLs containing authorization codes. Start each retry from eelKit's
+sign-in page rather than reloading a callback.
+
+The end-to-end test succeeded after switching eelKit's SameSite policy from
+Strict to Lax. The browser rule is described in
+[MDN's SameSite reference](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie#samesitesamesite-value).
+This validates the tested Windows PHP application against a FreeBSD-hosted
+Keycloak; it does not constitute acceptance testing of eelKit running on FreeBSD.
 
 ## Compatible OIDC providers
 
@@ -155,9 +436,10 @@ No additional third-party compiled PHP extension or web-server module is used.
 In-repository tests exercise signed tokens, hostile claims/signatures, callback
 binding/replay, external-only provisioning, session revocation/expiry, mapping
 validation, secret handling and import lifecycle using isolated database fixtures.
-Windows/FreeBSD graphical-browser acceptance against each operator's real provider
-is still required. These tests do not claim native FreeBSD acceptance or a
-successful connection to an operator's provider before they configure/test it.
+Graphical-browser acceptance against each operator's real provider is still
+required. The Windows eelKit application has completed a real sign-in against
+FreeBSD-hosted Keycloak using the walkthrough above. This does not claim native
+FreeBSD acceptance for the eelKit PHP application.
 
 ## Role display and bulk-permission controls
 
