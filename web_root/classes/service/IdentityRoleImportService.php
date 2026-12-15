@@ -44,43 +44,28 @@ final class IdentityRoleImportService
         return array_values($roles);
     }
 
-    public function preview(int $actor): void
+    public function sync(int $actor): int
     {
         $service = new IdentityProviderService($this->store, $this->http, $this->secrets);
-        $service->requireAdmin($actor); $this->store->limit('import:' . $actor, 10, 300);
-        unset($_SESSION['identity_import_preview']);
-        $p = $this->store->provider(); $s = $service->settings();
-        $roles = $this->snapshot($s); $existing = [];
-        foreach ($this->store->roles() as $role) { if ($role['scope_hash'] === self::scope($s)) { $existing[$role['source_id']] = $role; } }
-        $summary = ['new' => [], 'renamed' => [], 'missing' => [], 'replaced' => []]; $seen = [];
-        foreach ($roles as $role) {
-            $seen[$role['id']] = true;
-            if (!isset($existing[$role['id']])) {
-                $summary['new'][] = $role['name'];
-                foreach ($existing as $old) { if ($old['source_name'] === $role['name'] && $old['source_id'] !== $role['id']) { $summary['replaced'][] = $role['name']; } }
-            } elseif ($existing[$role['id']]['source_name'] !== $role['name']) { $summary['renamed'][] = $existing[$role['id']]['source_name'] . ' → ' . $role['name']; }
-        }
-        foreach ($existing as $old) { if (!isset($seen[$old['source_id']]) && (int)$old['available'] === 1) { $summary['missing'][] = $old['source_name']; } }
-        $_SESSION['identity_import_preview'] = ['token' => bin2hex(random_bytes(32)), 'actor' => $actor, 'until' => time() + 600,
-            'hash' => IdentityProviderService::fingerprint($s), 'version' => (int)$p['policy_version'], 'roles' => $roles, 'summary' => $summary];
-        $this->store->audit('role_import_previewed', $actor, null, ['count' => count($roles)]);
-    }
-
-    public function confirm(int $actor, string $token): void
-    {
-        (new IdentityProviderService($this->store, $this->http, $this->secrets))->requireAdmin($actor);
-        $preview = $_SESSION['identity_import_preview'] ?? [];
-        unset($_SESSION['identity_import_preview']);
-        if (($preview['actor'] ?? 0) !== $actor || ($preview['until'] ?? 0) <= time()
-            || !is_string($preview['token'] ?? null) || !hash_equals($preview['token'], $token)) { throw new RuntimeException('The import preview expired. Fetch a new preview.'); }
-        InterfaceDB::writeTransaction(function () use ($preview, $actor): void {
+        $service->requireCardAccess($actor);
+        $this->store->limit('import:' . $actor, 10, 300);
+        $provider = $this->store->provider();
+        $settings = array_replace(IdentityProviderService::defaults(), $provider['settings']);
+        $fingerprint = IdentityProviderService::fingerprint($settings);
+        $version = (int)$provider['policy_version'];
+        // Fetch and validate every page before changing the catalogue or local grants.
+        $roles = $this->snapshot($settings);
+        InterfaceDB::writeTransaction(function () use ($roles, $actor, $fingerprint, $version, $service): void {
+            $service->requireCardAccess($actor);
             $p = $this->store->provider(true); $s = array_replace(IdentityProviderService::defaults(), $p['settings']);
-            if ($preview['hash'] !== IdentityProviderService::fingerprint($s) || $preview['version'] !== (int)$p['policy_version']) { throw new RuntimeException('Provider policy changed; fetch a new preview.'); }
+            if ($fingerprint !== IdentityProviderService::fingerprint($s) || $version !== (int)$p['policy_version']) {
+                throw new RuntimeException('Provider policy changed during sync; try again.');
+            }
             $scope = self::scope($s); $existing = [];
             foreach ($this->store->roles() as $role) { if ($role['scope_hash'] === $scope) { $existing[$role['source_id']] = $role; } }
             InterfaceDB::execute('UPDATE imported_roles SET active_name = NULL');
             $seen = []; $changed = false; $now = gmdate(DATE_ATOM);
-            foreach ($preview['roles'] as $role) {
+            foreach ($roles as $role) {
                 $seen[$role['id']] = true; $old = $existing[$role['id']] ?? null;
                 if ($old === null) {
                     $name = 'OIDC ' . substr(hash('sha256', $scope . $role['id']), 0, 16) . ' · ' . mb_substr($role['name'], 0, 180);
@@ -103,7 +88,8 @@ final class IdentityRoleImportService
             }
             InterfaceDB::prepareExecute('UPDATE identity_providers SET last_import_at = :at WHERE id = 1', ['at' => $now]);
             if ($changed) { $this->store->bumpPolicy(); }
-            $this->store->audit('roles_imported', $actor, null, ['count' => count($preview['roles']), 'authorization_changed' => $changed]);
+            $this->store->audit('roles_synced', $actor, null, ['count' => count($roles), 'authorization_changed' => $changed]);
         });
+        return count($roles);
     }
 }

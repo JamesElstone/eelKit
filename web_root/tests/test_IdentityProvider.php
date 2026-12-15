@@ -16,7 +16,6 @@ $identityFixture = static function (Closure $test): void {
         $browser = new SessionAuthenticationService();
         $persistent = (new UserSessionService())->startAuthenticatedSession($actor, 'identity-device');
         $browser->completeAuthentication($actor, 'identity-device', $persistent['session_token_hash'], $marker . '@example.test');
-        $_SESSION['identity_provider_reauth'] = ['user' => $actor, 'hash' => $persistent['session_token_hash'], 'until' => time() + 300];
         // Explicitly use RequestFramework's real server-header parsing rather than a browser-only fixture.
         $request = new RequestFramework([], [], ['REQUEST_METHOD' => 'GET'], [], ['X-AntiFraud-Client-Device-ID' => 'identity-device']);
         AntiFraudService::instance($request);
@@ -133,7 +132,7 @@ $identityHarness->check(OidcTokenValidatorService::class, 'validates real RSA si
     $d = ['jwks_uri' => $s['issuer'] . '/keys']; $now = time();
     $claims = ['iss' => $s['issuer'], 'sub' => 'subject', 'aud' => 'application', 'azp' => 'application', 'iat' => $now, 'exp' => $now + 300, 'nonce' => 'expected'];
     $http = new IdentityHttpService(static fn() => $jwks);
-    $validator = new OidcTokenValidatorService($http);
+    $validator = new OidcTokenValidatorService($http, static fn(): int => $now);
     $sign = static fn($c) => Firebase\JWT\JWT::encode($c, $key, 'RS256', 'eelkit-test-key');
     $identityHarness->assertSame('subject', $validator->validate($sign($claims), $s, $d, 'expected')['sub']);
     foreach (['iss' => 'https://wrong.example.test', 'aud' => 'other', 'azp' => 'other', 'nonce' => 'other', 'iat' => $now + 61, 'exp' => $now - 61, 'nbf' => $now + 61] as $field => $value) {
@@ -151,8 +150,10 @@ $identityHarness->check(OidcTokenValidatorService::class, 'validates real RSA si
     $identityHarness->assertTrue($denied);
 });
 
-$identityHarness->check(IdentityProviderService::class, 'requires recent local administrator proof and keeps secret fields write-only', function () use ($identityHarness, $identityFixture): void {
+$identityHarness->check(IdentityProviderService::class, 'uses the card permission for delegated configuration and keeps secret fields write-only', function () use ($identityHarness, $identityFixture): void {
     $identityFixture(function ($actor, $role, $s) use ($identityHarness): void {
+        InterfaceDB::prepareExecute('UPDATE users SET role_id = :role WHERE id = :actor', ['role' => $role, 'actor' => $actor]);
+        (new RoleRepository())->allowCardForRole($role, 'identity_provider');
         $service = new IdentityProviderService();
         $input = $s; $input['approved_origins'] = ''; $input['client_secret'] = ''; $input['import_secret'] = '';
         $service->save($actor, $input);
@@ -161,11 +162,14 @@ $identityHarness->check(IdentityProviderService::class, 'requires recent local a
         $identityHarness->assertSame(false, isset($model['settings']['client_secret_ref']));
         $identityHarness->assertSame(true, $model['settings']['client_secret_configured']);
         $card = new _identity_providerCard();
-        $html = $card->render(['auth' => ['user_id' => $actor, 'role_id' => -1], 'page' => ['csrf_token' => 'fixture', 'page_cards' => ['identity_provider']], 'services' => ['identity' => $model]]);
+        $html = $card->render(['auth' => ['user_id' => $actor, 'role_id' => $role], 'page' => ['csrf_token' => 'fixture', 'page_cards' => ['identity_provider']], 'services' => ['identity' => $model]]);
         $identityHarness->assertSame('OIDC Identity Provider', $card->title());
         $identityHarness->assertSame(false, str_contains($html, 'application-test-secret'));
         $identityHarness->assertTrue(str_contains($html, 'Generic OIDC (manual catalogue)'));
-        $_SESSION['identity_provider_reauth']['until'] = time() - 1;
+        $identityHarness->assertTrue(str_contains($html, 'Sync Roles'));
+        $identityHarness->assertSame(false, str_contains($html, 'admin_password'));
+        $identityHarness->assertSame(false, str_contains($html, 'preview_token'));
+        (new RoleRepository())->denyCardForRole($role, 'identity_provider');
         $denied = false; try { $service->save($actor, $input); } catch (RuntimeException) { $denied = true; }
         $identityHarness->assertTrue($denied);
     });
@@ -183,7 +187,7 @@ $identityHarness->check(IdentityRoleImportService::class, 'preserves grants on r
         });
         (new RoleRepository())->allowCardForRole($role, 'current_users');
         $import = new IdentityRoleImportService(http: $http);
-        $apply = static function () use ($import, $actor): void { $import->preview($actor); $import->confirm($actor, $_SESSION['identity_import_preview']['token']); };
+        $apply = static function () use ($import, $actor): void { $import->sync($actor); };
         $apply();
         $current = InterfaceDB::fetchOne('SELECT * FROM imported_roles WHERE source_id = :source', ['source' => 'source-reader']);
         $identityHarness->assertSame('renamed-reader', $current['source_name']);
@@ -219,6 +223,50 @@ $identityHarness->check(IdentityProviderService::class, 'mapping validation roll
     });
 });
 
+$identityHarness->check(IdentityProviderService::class, 'allows an external account with the card permission to change provider settings', function () use ($identityHarness, $identityFixture): void {
+    $identityFixture(function ($actor, $role, $s, $browser) use ($identityHarness): void {
+        (new RoleRepository())->allowCardForRole($role, 'identity_provider');
+        $claims = ['iss' => $s['issuer'], 'sub' => bin2hex(random_bytes(8)), 'email' => bin2hex(random_bytes(5)) . '@example.test', 'email_verified' => true, 'resource_access' => ['application' => ['roles' => ['reader']]]];
+        $identity = (new ExternalIdentityService())->provision($claims, 1);
+        (new UserSessionService())->finalizeAuthentication($browser, $identity['user_id'], 'identity-device', $claims['email'], null, ['identity_id' => $identity['identity_id'], 'policy_version' => 1, 'deadline' => time() + 300]);
+        $service = new IdentityProviderService();
+        $identityHarness->assertSame(true, $service->dashboard($identity['user_id'])['ready']);
+        $service->setEnabled($identity['user_id'], false);
+        $identityHarness->assertSame(0, (int)(new IdentityProviderStore())->provider()['enabled']);
+    });
+});
+
+$identityHarness->check(IdentityRoleImportService::class, 'failed paginated sync leaves the catalogue, local roles and last successful import intact', function () use ($identityHarness, $identityFixture): void {
+    $identityFixture(function ($actor, $role, $s) use ($identityHarness): void {
+        $before = (new IdentityProviderStore())->roles();
+        $localRoles = InterfaceDB::tableRowCount('roles');
+        $http = new IdentityHttpService(static function ($settings, $url): array {
+            if (str_contains($url, '/.well-known/')) { return ['issuer' => $settings['issuer'], 'code_challenge_methods_supported' => ['S256'], 'authorization_endpoint' => $settings['issuer'] . '/auth', 'token_endpoint' => $settings['issuer'] . '/token', 'jwks_uri' => $settings['issuer'] . '/keys']; }
+            if (str_ends_with($url, '/token')) { return ['access_token' => 'fixture-service-token']; }
+            if (str_contains($url, '/clients?')) { return [['id' => 'client-uuid', 'clientId' => 'application']]; }
+            if (str_contains($url, '/roles?first=0&')) { return array_map(static fn($n) => ['id' => 'source-' . $n, 'name' => 'role-' . $n], range(1, 100)); }
+            throw new RuntimeException('Second role page failed.');
+        });
+        $denied = false;
+        try { (new IdentityRoleImportService(http: $http))->sync($actor); } catch (RuntimeException) { $denied = true; }
+        $identityHarness->assertTrue($denied);
+        $identityHarness->assertSame($before, (new IdentityProviderStore())->roles());
+        $identityHarness->assertSame($localRoles, InterfaceDB::tableRowCount('roles'));
+        $identityHarness->assertSame(null, (new IdentityProviderStore())->provider()['last_import_at']);
+    });
+});
+
+$identityHarness->check(IdentityProviderAction::class, 'card access does not bypass the existing CSRF protection', function () use ($identityHarness, $identityFixture): void {
+    $identityFixture(function ($actor, $role) use ($identityHarness): void {
+        InterfaceDB::prepareExecute('UPDATE users SET role_id = :role WHERE id = :id', ['role' => $role, 'id' => $actor]);
+        (new RoleRepository())->allowCardForRole($role, 'identity_provider');
+        $request = new RequestFramework([], ['identity_operation' => 'disable', 'csrf_token' => 'forged'], ['REQUEST_METHOD' => 'POST'], [], []);
+        $result = (new IdentityProviderAction())->handle($request, new PageServiceFramework(new AppService(APP_ROOT . 'tests/tmp')));
+        $identityHarness->assertSame(false, $result->isSuccess());
+        $identityHarness->assertSame(1, (int)(new IdentityProviderStore())->provider()['enabled']);
+    });
+});
+
 $identityHarness->check(OidcAuthenticationService::class, 'completes a browser-bound code callback using a signed ID token and consumes it once', function () use ($identityHarness, $identityFixture): void {
     $identityFixture(function ($actor, $role, $s, $browser) use ($identityHarness): void {
         $s['issuer'] = 'https://callback-' . bin2hex(random_bytes(5)) . '.example.test';
@@ -231,7 +279,7 @@ $identityHarness->check(OidcAuthenticationService::class, 'completes a browser-b
         $jwks = ['keys' => [['kid' => 'callback-key', 'kty' => 'RSA', 'alg' => 'RS256', 'n' => $b64($details['rsa']['n']), 'e' => $b64($details['rsa']['e'])]]];
         $claims = ['iss' => $s['issuer'], 'sub' => 'external-subject', 'aud' => 'application', 'azp' => 'application', 'iat' => time(), 'exp' => time() + 300, 'nonce' => 'expected-nonce', 'email' => bin2hex(random_bytes(5)) . '@example.test', 'email_verified' => true, 'resource_access' => ['application' => ['roles' => ['reader']]]];
         $token = Firebase\JWT\JWT::encode($claims, $key, 'RS256', 'callback-key'); $exchanges = 0;
-        $http = new IdentityHttpService(static function ($settings, $url, $form = null) use ($jwks, $token, &$exchanges, $identityHarness): array {
+        $http = new IdentityHttpService(static function ($settings, $url, $form = null) use ($jwks, &$token, &$exchanges, $identityHarness): array {
             if (str_contains($url, '/.well-known/')) { return ['issuer' => $settings['issuer'], 'code_challenge_methods_supported' => ['S256'], 'authorization_endpoint' => $settings['issuer'] . '/auth', 'token_endpoint' => $settings['issuer'] . '/token', 'jwks_uri' => $settings['issuer'] . '/keys']; }
             if (str_ends_with($url, '/keys')) { return $jwks; }
             if (str_ends_with($url, '/token')) { ++$exchanges; $identityHarness->assertSame('expected-verifier', $form['code_verifier']); return ['id_token' => $token, 'access_token' => 'discard-me', 'refresh_token' => 'never-store-me']; }
@@ -249,5 +297,20 @@ $identityHarness->check(OidcAuthenticationService::class, 'completes a browser-b
         $identityHarness->assertSame(false, str_contains(json_encode($_SESSION), 'never-store-me'));
         $identityHarness->assertSame(400, $service->response($request, $browser, 'identity-device')->statusCode());
         $identityHarness->assertSame(1, $exchanges);
+        $s['provision'] = false;
+        InterfaceDB::prepareExecute('UPDATE identity_providers SET config_json = :settings WHERE id = 1', ['settings' => json_encode($s)]);
+        AppConfigurationStore::set('app_name', 'Example <App> & Co');
+        $claims['sub'] = 'new-disabled-subject';
+        $token = Firebase\JWT\JWT::encode($claims, $key, 'RS256', 'callback-key');
+        $_SESSION['oidc_pending'] = ['state' => 'expected-state', 'nonce' => 'expected-nonce', 'verifier' => 'expected-verifier', 'device' => 'identity-device', 'until' => time() + 60, 'policy' => 1, 'callback' => IdentityProviderService::callbackUri()];
+        $response = $service->response($request, $browser, 'identity-device');
+        $identityHarness->assertSame(400, $response->statusCode());
+        $identityHarness->assertTrue(str_contains($response->body(), 'New user creation not enabled in Example &lt;App&gt; &amp; Co.'));
+        $audit = json_decode((string)InterfaceDB::fetchColumn("SELECT details_json FROM identity_audit WHERE event_type = 'external_operation_failed' ORDER BY id DESC LIMIT 1"), true, 32, JSON_THROW_ON_ERROR);
+        $identityHarness->assertSame('account_resolution', $audit['stage']);
+        $identityHarness->assertSame('account_creation_disabled', $audit['reason']);
+        $identityHarness->assertSame(false, str_contains(json_encode($audit), $token));
+        $identityHarness->assertSame(0, (int)InterfaceDB::fetchColumn('SELECT COUNT(*) FROM external_identities WHERE subject = :subject', ['subject' => $claims['sub']]));
+        $identityHarness->assertSame(0, $browser->authenticatedUserId('identity-device'));
     });
 });

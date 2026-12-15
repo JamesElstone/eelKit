@@ -169,7 +169,7 @@ final class _add_userCard extends CardBaseFramework
             }
 
             $html .= '<option value="' . HelperFramework::escape((string)$roleId) . '">'
-                . HelperFramework::escape($roleName)
+                . HelperFramework::escape(HelperFramework::roleDisplayName($roleName))
                 . '</option>';
         }
 

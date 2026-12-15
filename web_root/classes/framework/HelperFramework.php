@@ -451,6 +451,18 @@ final class HelperFramework
         return htmlspecialchars((string)$value, ENT_QUOTES, 'UTF-8');
     }
 
+    public static function roleDisplayName(string $roleName, bool $isImported = false): string
+    {
+        if ($isImported) {
+            return 'oidc:' . $roleName;
+        }
+
+        // Imported roles retain their unique stored name; only the label is shortened.
+        return preg_match('/\AOIDC [0-9a-f]{16} · (.+)\z/us', $roleName, $matches) === 1
+            ? 'oidc:' . $matches[1]
+            : $roleName;
+    }
+
     public static function normaliseEnvironmentMode(?string $environment): string
     {
         $environment = strtoupper(trim((string)$environment));

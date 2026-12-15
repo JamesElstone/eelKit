@@ -10,42 +10,21 @@ final class IdentityProviderService
         private readonly IdentitySecretStore $secrets = new IdentitySecretStore(),
     ) {}
 
-    public function requireAdmin(int $actor, bool $recent = true): array
+    public function requireCardAccess(int $actor): array
     {
         $session = new SessionAuthenticationService();
         $device = (string)AntiFraudService::instance()->requestValue('Client-Device-ID');
-        $user = InterfaceDB::fetchOne('SELECT * FROM users WHERE id = :id', ['id' => $actor]);
-        if ($actor <= 0 || $session->authenticatedUserId($device) !== $actor || !is_array($user)
-            || (int)$user['role_id'] !== -1 || (int)$user['is_active'] !== 1
-            || ($user['account_status'] ?? 'active') !== 'active' || ($user['authentication_mode'] ?? 'local') !== 'local'
-            || !hash_equals((string)($user['current_session_token_hash'] ?? ''), $session->authenticatedSessionTokenHash())) {
-            throw new RuntimeException('A signed-in local administrator is required.');
+        if ($actor <= 0 || $session->authenticatedUserId($device) !== $actor
+            || !(new UserSessionService())->validateAuthenticatedSession($actor, $session->authenticatedSessionTokenHash(), $device)['valid']
+            || !in_array('identity_provider', (new CardAccessFramework())->allowedCardsForUser($actor, ['identity_provider']), true)) {
+            throw new RuntimeException('You do not have permission to configure the OIDC Identity Provider card.');
         }
-        $proof = $_SESSION['identity_provider_reauth'] ?? [];
-        if ($recent && (($proof['user'] ?? 0) !== $actor || ($proof['hash'] ?? '') !== $session->authenticatedSessionTokenHash() || ($proof['until'] ?? 0) <= time())) {
-            throw new RuntimeException('Confirm your local administrator password and OTP before changing identity settings.');
-        }
-        return $user;
-    }
-
-    public function reauthenticate(int $actor, string $password, string $code): void
-    {
-        $this->requireAdmin($actor, false);
-        $this->store->limit('reauth:' . $actor, 5, 300);
-        $user = (new UserAuthenticationService())->authenticateByUserId($actor, $password);
-        $otp = new OtpService();
-        if (!is_array($user) || (($otp->isOTPenabled($actor) || (int)($user['otp_required'] ?? 1) === 1)
-            && (!$otp->isOTPenabled($actor) || !$otp->checkOTP($actor, $code)))) {
-            unset($_SESSION['identity_provider_reauth']);
-            throw new RuntimeException('Administrator reauthentication was rejected.');
-        }
-        $_SESSION['identity_provider_reauth'] = ['user' => $actor, 'hash' => (new SessionAuthenticationService())->authenticatedSessionTokenHash(), 'until' => time() + 300];
-        $this->store->audit('administrator_reauthenticated', $actor);
+        return (new UserAuthenticationService())->userById($actor) ?? [];
     }
 
     public static function defaults(): array
     {
-        return ['label' => 'OIDC', 'provider_type' => 'oidc', 'roles_claim' => 'roles', 'manual_roles' => [], 'token_auth_method' => 'client_secret_basic', 'issuer' => '', 'client_id' => '', 'import_client_id' => '',
+        return ['label' => 'OIDC', 'provider_type' => 'oidc', 'roles_claim' => 'resource_access.{client_id}.roles', 'manual_roles' => [], 'token_auth_method' => 'client_secret_basic', 'issuer' => '', 'client_id' => '', 'import_client_id' => '',
             'client_secret_ref' => '', 'import_secret_ref' => '', 'ca_bundle' => '', 'approved_origins' => [],
             'provision' => false, 'default_role' => 0, 'session_max' => 900];
     }
@@ -67,7 +46,7 @@ final class IdentityProviderService
 
     public function dashboard(int $actor): array
     {
-        $this->requireAdmin($actor, false);
+        $this->requireCardAccess($actor);
         if (!IdentityProviderStore::available()) { return ['ready' => false]; }
         $p = $this->store->provider(); $s = $this->settings();
         $s['client_secret_configured'] = $s['client_secret_ref'] !== '';
@@ -77,17 +56,14 @@ final class IdentityProviderService
         return ['ready' => true, 'settings' => $s, 'enabled' => (bool)$p['enabled'],
             'tested' => $p['tested_hash'] === self::fingerprint($this->settings()), 'last_import_at' => $p['last_import_at'],
             'callback' => $callback, 'configuration_error' => $error, 'roles' => $this->store->roles(),
-            'local_roles' => (new RoleRepository())->listRoles(),
-            'preview' => $_SESSION['identity_import_preview']['summary'] ?? null,
-            'preview_token' => $_SESSION['identity_import_preview']['token'] ?? '',
-            'reauth_until' => $_SESSION['identity_provider_reauth']['until'] ?? 0];
+            'local_roles' => (new RoleRepository())->listRoles()];
     }
 
     public static function fingerprint(array $settings): string { return hash('sha256', json_encode($settings, JSON_THROW_ON_ERROR)); }
 
     public function save(int $actor, array $input): void
     {
-        $this->requireAdmin($actor);
+        $this->requireCardAccess($actor);
         $previous = $this->settings(); $s = $previous;
         foreach (['label', 'issuer', 'client_id', 'import_client_id', 'ca_bundle', 'roles_claim', 'provider_type', 'token_auth_method'] as $field) { $s[$field] = trim((string)($input[$field] ?? '')); }
         if ($s['label'] === '' || strlen($s['label']) > 80 || $s['issuer'] === '' || strlen($s['issuer']) > 1024) { throw new InvalidArgumentException('Provide a label and the exact HTTPS issuer URL.'); }
@@ -132,12 +108,11 @@ final class IdentityProviderService
             InterfaceDB::prepareExecute('UPDATE identity_providers SET config_json = :config, enabled = 0, tested_hash = NULL, policy_version = policy_version + 1 WHERE id = 1', ['config' => json_encode($s, JSON_THROW_ON_ERROR)]);
             $this->store->audit('configuration_updated', $actor, null, ['secret_replaced' => $s['client_secret_ref'] !== $previous['client_secret_ref'], 'import_secret_replaced' => $s['import_secret_ref'] !== $previous['import_secret_ref']]);
         });
-        unset($_SESSION['identity_import_preview']);
     }
 
     public function testConnection(int $actor): void
     {
-        $this->requireAdmin($actor); $this->store->limit('import:' . $actor, 10, 300);
+        $this->requireCardAccess($actor); $this->store->limit('import:' . $actor, 10, 300);
         $s = $this->settings(); $fingerprint = self::fingerprint($s);
         $d = $this->http->discovery($s); $keys = $this->http->request($s, $d['jwks_uri']);
         if (empty($keys['keys'])) { throw new RuntimeException('No signing keys were discovered.'); }
@@ -153,7 +128,7 @@ final class IdentityProviderService
 
     public function setEnabled(int $actor, bool $enabled): void
     {
-        $this->requireAdmin($actor);
+        $this->requireCardAccess($actor);
         InterfaceDB::writeTransaction(function () use ($actor, $enabled): void {
             $p = $this->store->provider(true); $s = array_replace(self::defaults(), $p['settings']);
             if ($enabled && ($p['tested_hash'] !== self::fingerprint($s)
@@ -168,7 +143,7 @@ final class IdentityProviderService
 
     public function saveMappings(int $actor, array $mappings): void
     {
-        $this->requireAdmin($actor);
+        $this->requireCardAccess($actor);
         InterfaceDB::writeTransaction(function () use ($actor, $mappings): void {
             $this->store->provider(true);
             $roles = $this->store->roles();

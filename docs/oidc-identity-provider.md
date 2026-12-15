@@ -1,39 +1,66 @@
 # OIDC Identity Provider
 
 Configure the integration in **Settings → OIDC Identity Provider** while signed
-in as a local administrator. Configuration is through the WebUI. The provider
+in with access to that card through eelKit's role/card permissions. Configuration is through the WebUI. The provider
 and automatic provisioning are disabled initially; installing the schema does
 not connect to or configure an external identity provider.
 
 ## Manual setup
 
+> **Warning — session cookie policy:** Before testing OIDC, open **Settings →
+> Application Settings → Session cookies** and set **SameSite policy** to **Lax**.
+> **Strict** prevents the browser sending eelKit's session cookie on the return
+> redirect from an external provider. The pending login cannot be recovered and
+> the callback fails, even when **Test Saved Connections** has passed. Keep
+> **Secure cookie** on **Auto** for local HTTP development; deployed HTTPS
+> installations must use Secure cookies. SameSite **None** is not required for
+> eelKit's top-level GET callback.
+
 1. In **Web Environment**, set the explicit External Base Web URL. Local
    `http://eelkit.localhost` development is supported; other deployments require
    HTTPS. Callback hosts never come from request or forwarded headers.
-2. In the identity-provider card, confirm your local administrator password and
-   OTP, if enabled. Confirmation lasts five minutes and is tied to this session.
-3. Enter the issuer, application client ID and secret yourself. Blank secret
+2. Enter the issuer, application client ID and secret yourself. Blank secret
    fields preserve the previous value; clearing a secret is a separate checkbox.
    A private deployment can use an explicit server-side CA bundle path. TLS
    verification is always enabled.
-4. Choose the role catalogue source and signed ID-token role claim path. Save
+3. Choose the role catalogue source and signed ID-token role claim path. Save
    settings, then use **Test saved connection**. That test checks discovery,
    signing-key availability and the configured catalogue/import access. The
    application secret and actual user claims are verified by a real sign-in;
    a connection test does not claim those have succeeded.
-5. Fetch a role import preview, review it, then confirm that exact snapshot.
-   For generic OIDC, this previews the manually entered catalogue. New local
-   roles have no card permissions and their mappings are disabled.
-6. Grant the required local card permissions on **Roles**. Select positive
+4. Click **Sync roles** to fetch, validate and apply the complete role catalogue
+   in one operation. For generic OIDC, this syncs the manually entered catalogue.
+   New local roles have no card permissions and their mappings are disabled.
+   Imported roles show `oidc:` followed by the original provider role name throughout
+   the interface: provider mappings, role selectors, user tables, exports and role
+   confirmation messages. The generated hexadecimal identifier stays in the stored
+   local name and is hidden from labels. Ordinary local and Admin role labels keep
+   their existing behaviour.
+5. Grant the required local card permissions on **Roles**. Select positive
    local mapping targets and unique priorities in the identity-provider card;
    lower priority wins when several external roles match. Enable the mappings.
-7. Explicitly enable first-login provisioning if desired, then enable OIDC
+   For a selected non-Admin role that should access every card, enable Developer
+   Options and use the red **Allow all for selected role** button beside the role
+   dropdown. It opens the existing chicken-check confirmation before saving the
+   complete permission change. The button is disabled with Developer Options off
+   or Admin selected, and the server enforces the developer setting too. It does
+   not change users' role assignments.
+6. Explicitly enable first-login provisioning if desired, then enable OIDC
    sign-in. Retain a tested local administrator for recovery.
 
 Saving provider settings disables sign-in and invalidates the connection test
 until the saved configuration is retested and enabled. Policy changes invalidate
 existing external sessions on their next protected request. Existing local-only
 sessions continue to use their existing authentication rules.
+
+> **Reminder — test a fresh browser session:** After changing SameSite policy,
+> close and reopen the private browser window (or clear eelKit's cookies), then
+> start a new sign-in from eelKit. Do not reload an old callback URL: authorization
+> codes and pending transactions are single-use. If the audit reports
+> `invalid_callback_transaction`, check the cookie policy first; expired or reused
+> transactions and other callback validation failures can also cause that code.
+> This setup was confirmed against the local Windows installation: changing
+> SameSite from Strict to Lax resolved the Keycloak callback failure.
 
 ## Compatible OIDC providers
 
@@ -81,8 +108,8 @@ is `realm-management/view-clients`. On Keycloak 26.8.2, also assign the built-in
 grant realm-admin or user/write privileges. `view-clients` permits viewing other
 clients' metadata in the realm, so it is not a single-client permission boundary.
 
-Import resolves the human-readable client ID to its internal UUID, validates all
-pages, and applies only an administrator-confirmed snapshot. Failed/partial
+Sync resolves the human-readable client ID to its internal UUID, validates all
+pages before changing local data, and applies the snapshot transactionally. Failed/partial
 fetches preserve the last catalogue and import timestamp. Repeated imports and
 source renames preserve local grants. Missing mappings are disabled; reappearing
 roles require explicit re-enablement. A recreated source ID never inherits the
@@ -131,3 +158,28 @@ validation, secret handling and import lifecycle using isolated database fixture
 Windows/FreeBSD graphical-browser acceptance against each operator's real provider
 is still required. These tests do not claim native FreeBSD acceptance or a
 successful connection to an operator's provider before they configure/test it.
+
+## Role display and bulk-permission controls
+
+Imported roles display as `oidc:` followed by the provider role name throughout
+role mappings, user/invitation selectors, user tables and exports, and role
+confirmation messages. Generated hexadecimal identifiers remain in stored role
+names and are hidden from these labels. Stored IDs and permission mappings are
+preserved; ordinary local role labels retain their existing behaviour.
+
+The red **Allow all for selected role** button sits beside **Selected Role**.
+It requires Developer Options, administrator access and a valid CSRF token. The
+existing chicken-check dialog confirms the named role before saving all its
+card permissions in one transaction. Cancel leaves permissions unchanged.
+Admin's button is disabled because Admin already has all card permissions.
+Ordinary dropdown changes do not grant permissions, and stale confirmations
+for a different role are rejected. The developer setting is enforced by the
+server as well as the UI. User-role assignments are not changed.
+
+Standalone regression checks use fixture data and an in-memory SQLite database:
+
+```sh
+php tools/php/testRoleDisplay.php
+php tools/php/testRoleAllowAll.php
+node tools/js/testChickenCheck.cjs
+```

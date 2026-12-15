@@ -1230,6 +1230,12 @@ body.is-long-action-active #sidebar-shell {
   color: #fff;
 }
 
+.button.success {
+  background: var(--success);
+  border-color: var(--success);
+  color: #fff;
+}
+
 .button:disabled {
   background: #e5e7eb;
   border-color: #d1d5db;
@@ -2604,8 +2610,18 @@ label {
   }
 }
 
+.identity-provider-configuration {
+  margin-top: 18px;
+}
+
 .checkbox-grid {
   display: grid;
+  gap: 12px;
+}
+
+.checkbox-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -2829,6 +2845,10 @@ label {
 }
 
 .is-hidden {
+  display: none;
+}
+
+[data-visible-when-field][hidden] {
   display: none;
 }
 

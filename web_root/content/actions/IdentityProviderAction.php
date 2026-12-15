@@ -15,11 +15,12 @@ final class IdentityProviderAction implements ActionInterfaceFramework
             $service = new IdentityProviderService();
             $operation = (string)$request->post('identity_operation', '');
             switch ($operation) {
-                case 'reauth': $service->reauthenticate($actor, (string)$request->post('admin_password', ''), (string)$request->post('admin_otp', '')); $message = 'Administrator confirmed for five minutes.'; break;
                 case 'save': $service->save($actor, $request->postValues()); $message = 'Provider settings saved. Sign-in is disabled until the saved settings are tested and enabled.'; break;
                 case 'test': $service->testConnection($actor); $message = 'Discovery, signing keys and the configured role catalogue passed. The application client secret and role claim are verified during the first real sign-in.'; break;
-                case 'preview': (new IdentityRoleImportService())->preview($actor); $message = 'Complete role snapshot fetched. Review and confirm the preview.'; break;
-                case 'confirm': (new IdentityRoleImportService())->confirm($actor, (string)$request->post('preview_token', '')); $message = 'Role catalogue imported. New mappings have no permissions and are disabled.'; break;
+                case 'sync':
+                    $count = (new IdentityRoleImportService())->sync($actor);
+                    $message = 'Role catalogue synced (' . $count . ' roles). New roles have no permissions and disabled mappings.';
+                    break;
                 case 'mappings': $service->saveMappings($actor, (array)$request->post('mapping', [])); $message = 'Role mappings updated; existing external sessions will require sign-in again.'; break;
                 case 'enable': $service->setEnabled($actor, true); $message = 'OIDC sign-in enabled.'; break;
                 case 'disable': $service->setEnabled($actor, false); $message = 'OIDC sign-in disabled; external sessions are invalid on their next request.'; break;

@@ -162,6 +162,39 @@ final class RoleAssignmentService
         return ['success' => true, 'errors' => []];
     }
 
+    public function allowAllCardsForRole(int $actorUserId, int $roleId): array
+    {
+        $authorisationError = $this->authoriseAdminActor($actorUserId);
+        if ($authorisationError !== null) {
+            return ['success' => false, 'errors' => [$authorisationError]];
+        }
+        if (!(bool)AppConfigurationStore::get('developer_options', false)) {
+            return ['success' => false, 'errors' => ['Enable Developer Options before allowing all cards for a role.']];
+        }
+        if ($roleId === self::ADMIN_ROLE_ID) {
+            return ['success' => false, 'errors' => ['Admin always has access to every card.']];
+        }
+        if (!$this->roleExists($roleId)) {
+            return ['success' => false, 'errors' => ['The selected role could not be found.']];
+        }
+
+        $cardKeys = $this->allKnownCardKeys();
+        InterfaceDB::transaction(function () use ($actorUserId, $roleId, $cardKeys): void {
+            foreach ($cardKeys as $cardKey) {
+                $this->roleRepository->allowCardForRole($roleId, $cardKey);
+            }
+            if (class_exists(IdentityProviderStore::class) && IdentityProviderStore::available()) {
+                $identity = new IdentityProviderStore();
+                $identity->bumpPolicy();
+                $identity->audit('role_permissions_allowed_all', $actorUserId, null, [
+                    'role_id' => $roleId, 'card_keys' => $cardKeys,
+                ]);
+            }
+        });
+
+        return ['success' => true, 'errors' => [], 'allowed_card_count' => count($cardKeys)];
+    }
+
     public function permissionMatrixForRole(int $roleId): array
     {
         $cardKeys = $this->allKnownCardKeys();
@@ -189,7 +222,12 @@ final class RoleAssignmentService
             return 'No Role Assigned';
         }
 
-        return HelperFramework::titleCase($this->roleNameForId($roleId), 'No Role Assigned');
+        $roleName = $this->roleNameForId($roleId);
+        $displayName = HelperFramework::roleDisplayName($roleName);
+
+        return $displayName !== $roleName
+            ? $displayName
+            : HelperFramework::titleCase($roleName, 'No Role Assigned');
     }
 
     public function displayCardLabel(string $cardKey): string

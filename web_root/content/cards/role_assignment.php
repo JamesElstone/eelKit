@@ -62,12 +62,16 @@ final class _role_assignmentCard extends CardBaseFramework
         $cards = $this->hiddenFields($context);
         $roleOptionsHtml = '';
         $rowsHtml = '';
+        $selectedRoleName = '';
 
         foreach ($roles as $role) {
             $roleId = (int)($role['id'] ?? 0);
             $selected = $roleId === $selectedRoleId ? ' selected' : '';
+            if ($roleId === $selectedRoleId) {
+                $selectedRoleName = HelperFramework::roleDisplayName((string)($role['role_name'] ?? ''));
+            }
             $roleOptionsHtml .= '<option value="' . HelperFramework::escape((string)$roleId) . '"' . $selected . '>'
-                . HelperFramework::escape((string)($role['role_name'] ?? ''))
+                . HelperFramework::escape(HelperFramework::roleDisplayName((string)($role['role_name'] ?? '')))
                 . '</option>';
         }
 
@@ -100,6 +104,20 @@ final class _role_assignmentCard extends CardBaseFramework
             $rowsHtml = '<tr><td colspan="2">' . ($selectedRoleId === 0 ? 'Select a role to manage card access.' : 'No cards were found.') . '</td></tr>';
         }
 
+        $allowAllButton = '';
+        if ($selectedRoleName !== '' && $matrixRows !== []) {
+            $allowAllDisabled = $selectedRoleId <= 0
+                ? ' disabled title="Admin already has access to every card."'
+                : ((bool)AppConfigurationStore::get('developer_options', false)
+                    ? ''
+                    : ' disabled title="Enable Developer Options to use Allow all."');
+            $allowAllButton = '<input type="hidden" name="allow_all_role_id" value="' . HelperFramework::escape((string)$selectedRoleId) . '">
+                <button class="button danger" type="submit" name="action" value="roles-allow-all-cards" data-chicken-check="true"' . $allowAllDisabled . '
+                    data-chicken-title="Allow all cards?"
+                    data-chicken-message="' . HelperFramework::escape('Set every card to Allowed for ' . $selectedRoleName . '?') . '"
+                    data-chicken-confirm-text="Allow all" data-chicken-button-class="button danger">Allow all for selected role</button>';
+        }
+
         return '
             <div class="card-toolbar">
                 <form method="post" action="' . HelperFramework::escape(ApplicationUrlFramework::page('roles')) . '" data-ajax="true" class="toolbar">
@@ -110,6 +128,7 @@ final class _role_assignmentCard extends CardBaseFramework
                     <select class="selector-input" id="roles-role-selector" name="role_id">
                         ' . $roleOptionsHtml . '
                     </select>
+                    ' . $allowAllButton . '
                 </form>
                 <form method="post" action="' . HelperFramework::escape(ApplicationUrlFramework::page('roles')) . '" data-ajax="true" class="toolbar role-assignment-create">
                     ' . $cards . '

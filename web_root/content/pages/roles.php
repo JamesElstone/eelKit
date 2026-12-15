@@ -94,6 +94,13 @@ final class _roles extends PageContextFramework
                     return ['role_id' => (int)$request->input('role_id', 0)];
                 }
             ),
+            'roles-allow-all-cards' => $this->resultFromArray(
+                (int)$request->input('allow_all_role_id', 0) === (int)$request->input('role_id', 0)
+                    ? $roleAssignmentService->allowAllCardsForRole($currentUserId, (int)$request->input('role_id', 0))
+                    : ['success' => false, 'errors' => ['The selected role changed. Wait for it to load, then confirm Allow all again.']],
+                'Allowed all cards for ' . $roleAssignmentService->displayRoleName((int)$request->input('role_id', 0)) . '.',
+                static fn(array $result): array => ['role_id' => (int)$request->input('role_id', 0)]
+            ),
             default => ActionResultFramework::none(),
         };
     }

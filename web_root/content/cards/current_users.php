@@ -157,7 +157,7 @@ final class _current_usersCard extends CardBaseFramework
             $roleId = (int)($role['id'] ?? 0);
             $selected = $roleId === $currentRoleId ? ' selected' : '';
             $optionsHtml .= '<option value="' . HelperFramework::escape((string)$roleId) . '"' . $selected . '>'
-                . HelperFramework::escape((string)($role['role_name'] ?? ''))
+                . HelperFramework::escape(HelperFramework::roleDisplayName((string)($role['role_name'] ?? '')))
                 . '</option>';
         }
 
@@ -337,7 +337,7 @@ final class _current_usersCard extends CardBaseFramework
         foreach ((array)($dashboard['roles'] ?? []) as $role) {
             $roleId = (int)($role['id'] ?? 0);
             if ($roleId > 0) {
-                $rolesById[$roleId] = (string)($role['role_name'] ?? '');
+                $rolesById[$roleId] = HelperFramework::roleDisplayName((string)($role['role_name'] ?? ''));
             }
         }
 

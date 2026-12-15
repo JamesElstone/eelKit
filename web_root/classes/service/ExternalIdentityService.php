@@ -45,7 +45,7 @@ final class ExternalIdentityService
                 if ((int)$user['role_id'] !== $role['role_id']) { $this->store->audit('effective_role_changed', null, (int)$user['id'], ['old_role_id' => (int)$user['role_id'], 'new_role_id' => $role['role_id'], 'mapping_id' => $role['mapping_id']]); }
                 $id = (int)$user['id']; $identity = (int)$link['id'];
             } else {
-                if (!$s['provision']) { throw new RuntimeException('External account provisioning is disabled.'); }
+                if (!$s['provision']) { throw new ExternalAccountCreationDisabledException('External account provisioning is disabled.'); }
                 if (is_array(InterfaceDB::fetchOne('SELECT id FROM users WHERE email_address = :email', ['email' => $email]))) { throw new RuntimeException('Email belongs to an existing account; automatic linking is forbidden.'); }
                 InterfaceDB::prepareExecute("INSERT INTO users (display_name, email_address, password_hash, role_id, authentication_mode, otp_required, must_change_password, is_active, account_status, account_completed_at) VALUES (:name, :email, NULL, :role, 'external', 0, 0, 1, 'active', CURRENT_TIMESTAMP)", ['name' => $name, 'email' => $email, 'role' => $role['role_id']]);
                 $id = InterfaceDB::lastInsertId();

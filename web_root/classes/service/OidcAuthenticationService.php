@@ -17,6 +17,7 @@ final class OidcAuthenticationService
         if (!IdentityProviderStore::available()) { return ResponseFramework::html('Identity-provider support requires the database migrations.', 503); }
         $correlation = bin2hex(random_bytes(16));
         $trustedCallback = false;
+        $stage = 'request_validation';
         try {
             $ip = (new UserSessionService())->buildRequestMetadata($device)['ip_address'];
             $this->store->limit('oidc-ip:' . $ip, 100, 300);
@@ -54,6 +55,7 @@ final class OidcAuthenticationService
                 || ($request->query('iss') !== null && $request->query('iss') !== $settings['issuer'])
                 || ($transaction['callback'] ?? '') !== IdentityProviderService::callbackUri()) { throw new RuntimeException('Invalid or expired OIDC callback transaction.'); }
             $trustedCallback = true;
+            $stage = 'provider_discovery';
             // State is consumed and browser binding checked before any network/code exchange.
             $d = $this->http->discovery($settings);
             $secret = (new IdentitySecretStore())->get($settings['client_secret_ref']);
@@ -62,13 +64,17 @@ final class OidcAuthenticationService
             $basic = null;
             if ($settings['token_auth_method'] === 'client_secret_post') { $form['client_secret'] = $secret; }
             else { $basic = [$settings['client_id'], $secret]; }
+            $stage = 'code_exchange';
             $tokens = $this->http->request($settings, $d['token_endpoint'], $form, null, $basic);
             if (!is_string($tokens['id_token'] ?? null)) { throw new RuntimeException('An ID token was not returned.'); }
+            $stage = 'id_token_validation';
             $claims = (new OidcTokenValidatorService($this->http))->validate($tokens['id_token'], $settings, $d, $transaction['nonce']);
+            $stage = 'account_resolution';
             $identity = (new ExternalIdentityService($this->store))->provision($claims, $transaction['policy']);
             $assurance = array_intersect_key($claims, ['acr' => true, 'amr' => true]);
             $deadline = min($claims['exp'], time() + $settings['session_max']);
             // No access/refresh tokens are stored. ID token is retained only for RP logout.
+            $stage = 'session_creation';
             (new UserSessionService())->finalizeAuthentication($browser, $identity['user_id'], $device, $identity['email'], null, [
                 'identity_id' => $identity['identity_id'], 'mapping_id' => $identity['mapping_id'], 'policy_version' => $transaction['policy'],
                 'deadline' => $deadline, 'assurance' => $assurance,
@@ -80,8 +86,26 @@ final class OidcAuthenticationService
             unset($_SESSION['oidc_pending']);
             // Only a valid browser-bound transaction may clear existing authentication; unsolicited GETs cannot force logout.
             if ($trustedCallback) { $browser->logout(); }
-            try { $this->store->audit('external_operation_failed', null, null, ['operation' => $action, 'category' => get_class($e)], $correlation); } catch (Throwable) { /* Authentication is still denied when audit storage fails. */ }
-            return ResponseFramework::html('<p>OIDC sign-in could not be completed. Contact your administrator with reference <code>' . HelperFramework::escape($correlation) . '</code>.</p><p><a href="' . HelperFramework::escape(ApplicationUrlFramework::path()) . '">Return to sign-in</a></p>', 400);
+            // Map only known fixed messages; never persist arbitrary exception text or token contents.
+            $reason = match ($e->getMessage()) {
+                'Invalid or expired OIDC callback transaction.' => 'invalid_callback_transaction',
+                'A verified eligible identity is required.' => 'verified_email_required',
+                'A nonempty application role claim is required.' => 'application_roles_missing',
+                'Malformed application role claim.' => 'application_roles_malformed',
+                'No eligible local role mapping.' => 'no_matching_role_mapping',
+                'External account provisioning is disabled.' => 'account_creation_disabled',
+                'Email belongs to an existing account; automatic linking is forbidden.' => 'local_email_conflict',
+                'The local external account is not active.' => 'external_account_inactive',
+                'ID token claims were rejected.' => 'id_token_claims_rejected',
+                default => 'operation_failed',
+            };
+            try { $this->store->audit('external_operation_failed', null, null, ['operation' => $action, 'category' => get_class($e), 'stage' => $stage, 'reason' => $reason], $correlation); } catch (Throwable) { /* Authentication is still denied when audit storage fails. */ }
+            $message = 'OIDC sign-in could not be completed.';
+            if ($e instanceof ExternalAccountCreationDisabledException) {
+                $appName = trim((string)AppConfigurationStore::get('app_name', 'eelKit Framework'));
+                $message = 'New user creation not enabled in ' . ($appName !== '' ? $appName : 'eelKit Framework') . '.';
+            }
+            return ResponseFramework::html('<p>' . HelperFramework::escape($message) . ' Contact your administrator with reference <code>' . HelperFramework::escape($correlation) . '</code>.</p><p><a href="' . HelperFramework::escape(ApplicationUrlFramework::path()) . '">Return to sign-in</a></p>', 400);
         }
     }
 
