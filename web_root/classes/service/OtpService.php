@@ -30,6 +30,8 @@ final class OtpService
 
     public function generateOTPsecret(int $userId): string
     {
+        $account = (new UserAuthenticationService())->userById($userId);
+        if (($account['authentication_mode'] ?? 'local') !== 'local') { throw new RuntimeException('External-only accounts use provider-managed MFA.'); }
         $this->assertUserExists($userId);
 
         $secret = $this->generateBase32Secret(self::DEFAULT_SECRET_BYTES);
@@ -119,6 +121,8 @@ final class OtpService
 
     public function enableOTP(int $userId, string $code): bool
     {
+        $account = (new UserAuthenticationService())->userById($userId);
+        if (($account['authentication_mode'] ?? 'local') !== 'local') { throw new RuntimeException('External-only accounts use provider-managed MFA.'); }
         if (!$this->verifyOtpCode($userId, $code, true, false)) {
             return false;
         }
@@ -137,6 +141,8 @@ final class OtpService
 
     public function disableOTP(int $userId): bool
     {
+        $account = (new UserAuthenticationService())->userById($userId);
+        if (($account['authentication_mode'] ?? 'local') !== 'local') { throw new RuntimeException('External-only accounts use provider-managed MFA.'); }
         $statement = InterfaceDB::prepareExecute(
             'UPDATE user_totp
              SET otp_secret = NULL,
@@ -171,6 +177,8 @@ final class OtpService
 
     public function beginPendingOtpEnrollment(int $userId): string
     {
+        $account = (new UserAuthenticationService())->userById($userId);
+        if (($account['authentication_mode'] ?? 'local') !== 'local') { throw new RuntimeException('External-only accounts use provider-managed MFA.'); }
         $this->assertUserExists($userId);
 
         $secret = $this->generateBase32Secret(self::DEFAULT_SECRET_BYTES);
@@ -311,6 +319,8 @@ final class OtpService
 
     public function completePendingOtpEnrollment(int $userId, string $code): bool
     {
+        $account = (new UserAuthenticationService())->userById($userId);
+        if (($account['authentication_mode'] ?? 'local') !== 'local') { throw new RuntimeException('External-only accounts use provider-managed MFA.'); }
         $matchedTimestep = $this->verifyPendingOtpCode($userId, $code);
 
         if ($matchedTimestep === null) {
@@ -350,6 +360,8 @@ final class OtpService
 
     public function resetOtp(int $userId): bool
     {
+        $account = (new UserAuthenticationService())->userById($userId);
+        if (($account['authentication_mode'] ?? 'local') !== 'local') { throw new RuntimeException('External-only accounts use provider-managed MFA.'); }
         $statement = InterfaceDB::prepareExecute(
             'DELETE FROM user_totp
              WHERE user_id = :user_id',

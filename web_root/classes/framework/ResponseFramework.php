@@ -9,6 +9,16 @@ declare(strict_types=1);
 
 final class ResponseFramework
 {
+    public static function redirect(string $url): self
+    {
+        if (str_starts_with($url, '//') || preg_match('/[\x00-\x20\x7f]/', $url) || (!str_starts_with($url, '/') && !str_starts_with($url, 'https://'))) {
+            throw new InvalidArgumentException('Invalid redirect URL.');
+        }
+        return new self(303, 'text/html; charset=utf-8', '', array_merge(self::defaultHeaders(), [
+            'Location' => $url, 'Cache-Control' => 'no-store', 'Referrer-Policy' => 'no-referrer',
+        ]));
+    }
+
     private function __construct(
         private readonly int $statusCode,
         private readonly string $contentType,

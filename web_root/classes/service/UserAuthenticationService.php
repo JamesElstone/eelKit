@@ -93,6 +93,7 @@ final class UserAuthenticationService
             throw new RuntimeException('Active user was not found.');
         }
 
+        if (($user['authentication_mode'] ?? 'local') !== 'local') { throw new RuntimeException('External-only accounts cannot acquire local credentials.'); }
         $hash = $this->hashPassword($password);
 
         InterfaceDB::prepareExecute(
@@ -218,6 +219,7 @@ final class UserAuthenticationService
         ?string $mobileNumber = null
     ): array {
         $existingUser = $this->loadUserById($userId);
+        if (($existingUser['authentication_mode'] ?? 'local') !== 'local') { return ['success' => false, 'errors' => ['This account is managed by its identity provider.'], 'user_id' => $userId, 'user' => null]; }
 
         if ($existingUser === null) {
             return [
@@ -624,6 +626,8 @@ final class UserAuthenticationService
             return;
         }
 
+        if (InterfaceDB::columnExists('users', 'authentication_mode') && !array_key_exists('authentication_mode', $user)) { return; }
+
         if (!array_key_exists('mobile_number', $user)) {
             return;
         }
@@ -712,6 +716,12 @@ final class UserAuthenticationService
             ]
         );
 
+        if (!$isActive && ($existingUser['authentication_mode'] ?? 'local') === 'external') {
+            InterfaceDB::prepareExecute('UPDATE users SET current_session_token_hash = NULL WHERE id = :id', ['id' => $userId]);
+            InterfaceDB::prepareExecute('DELETE FROM external_sessions WHERE user_id = :id', ['id' => $userId]);
+            (new IdentityProviderStore())->audit('external_user_suspended', null, $userId);
+        }
+
         self::invalidateUserByIdCache($userId);
 
         return [
@@ -725,6 +735,7 @@ final class UserAuthenticationService
     public function setPasswordDirectly(int $userId, string $password): array
     {
         $existingUser = $this->loadUserById($userId);
+        if (($existingUser['authentication_mode'] ?? 'local') !== 'local') { return ['success' => false, 'errors' => ['This account is managed by its identity provider.'], 'user_id' => $userId, 'user' => null]; }
 
         if ($existingUser === null) {
             return [
@@ -767,6 +778,7 @@ final class UserAuthenticationService
     public function requirePasswordChange(int $userId): array
     {
         $existingUser = $this->loadUserById($userId);
+        if (($existingUser['authentication_mode'] ?? 'local') !== 'local') { return ['success' => false, 'errors' => ['This account is managed by its identity provider.'], 'user_id' => $userId, 'user' => null]; }
 
         if ($existingUser === null) {
             return [
@@ -798,6 +810,7 @@ final class UserAuthenticationService
     public function setOtpRequired(int $userId, bool $otpRequired): array
     {
         $existingUser = $this->loadUserById($userId);
+        if (($existingUser['authentication_mode'] ?? 'local') !== 'local') { return ['success' => false, 'errors' => ['This account is managed by its identity provider.'], 'user_id' => $userId, 'user' => null]; }
 
         if ($existingUser === null) {
             return [
@@ -831,6 +844,7 @@ final class UserAuthenticationService
 
     private function authenticateLoadedUser(array $user, string $password): array|false
     {
+        if (($user['authentication_mode'] ?? 'local') !== 'local') { return false; }
         $storedHash = (string)($user['password_hash'] ?? '');
 
         if (!$this->verifyPassword($password, $storedHash)) {
@@ -953,6 +967,7 @@ final class UserAuthenticationService
             'created_at',
             'updated_at',
             'account_status',
+            InterfaceDB::columnExists('users', 'authentication_mode') ? 'authentication_mode' : "'local' AS authentication_mode",
         ]);
     }
 

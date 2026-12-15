@@ -273,18 +273,14 @@ final class LoginService
         }
 
         if ((int)($user['otp_required'] ?? 1) !== 1) {
-            $session = $this->userSessionService->startAuthenticatedSession($userId, $deviceId, $emailAddress);
+            $this->userSessionService->finalizeAuthentication($this->sessionAuthenticationService, $userId, $deviceId, $emailAddress, null, null, function (array $session) use ($userId, $emailAddress) {
             $this->userHistoryStore->attachSessionTokenHashToLatestLogonEvent(
                 $userId,
                 'login_succeeded',
                 (string)$session['session_token_hash']
             );
-            $this->sessionAuthenticationService->completeAuthentication(
-                $userId,
-                $deviceId,
-                (string)$session['session_token_hash'],
-                $emailAddress
-            );
+
+        });
 
             return [
                 'success' => true,
@@ -362,12 +358,9 @@ final class LoginService
         }
 
         $user = $this->userAuthenticationService->userById($userId);
-        $session = $this->userSessionService->startAuthenticatedSession(
-            $userId,
-            $deviceId,
-            (string)($user['email_address'] ?? '')
-        );
         $mfaContext = $this->buildTotpMfaContext($userId);
+        $this->userSessionService->finalizeAuthentication($this->sessionAuthenticationService, $userId, $deviceId, (string)($user['email_address'] ?? ''), $mfaContext, null, function (array $session) use ($userId, $user, $mfaContext) {
+
         $this->userHistoryStore->recordLogonEvent(
             $userId,
             (string)($user['email_address'] ?? ''),
@@ -390,13 +383,8 @@ final class LoginService
             $mfaContext,
             (array)($session['metadata'] ?? [])
         );
-        $this->sessionAuthenticationService->completeAuthentication(
-            $userId,
-            $deviceId,
-            (string)$session['session_token_hash'],
-            (string)($user['email_address'] ?? ''),
-            $mfaContext
-        );
+
+        });
 
         return [
             'success' => true,
@@ -499,12 +487,9 @@ final class LoginService
 
         $this->sessionAuthenticationService->clearPendingOtpSetup();
         $user = $this->userAuthenticationService->userById($userId);
-        $session = $this->userSessionService->startAuthenticatedSession(
-            $userId,
-            $deviceId,
-            (string)($user['email_address'] ?? '')
-        );
         $mfaContext = $this->buildTotpMfaContext($userId);
+        $this->userSessionService->finalizeAuthentication($this->sessionAuthenticationService, $userId, $deviceId, (string)($user['email_address'] ?? ''), $mfaContext, null, function (array $session) use ($userId, $user, $mfaContext) {
+
         $this->userHistoryStore->recordLogonEvent(
             $userId,
             (string)($user['email_address'] ?? ''),
@@ -527,13 +512,8 @@ final class LoginService
             $mfaContext,
             (array)($session['metadata'] ?? [])
         );
-        $this->sessionAuthenticationService->completeAuthentication(
-            $userId,
-            $deviceId,
-            (string)$session['session_token_hash'],
-            (string)($user['email_address'] ?? ''),
-            $mfaContext
-        );
+
+        });
 
         return [
             'success' => true,

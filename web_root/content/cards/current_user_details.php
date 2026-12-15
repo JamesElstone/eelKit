@@ -38,6 +38,13 @@ final class _current_user_detailsCard extends CardBaseFramework
     public function render(array $context): string
     {
         $user = (array)(($context['services'] ?? [])['current_user'] ?? []);
+        if (($user['authentication_mode'] ?? 'local') === 'external') {
+            return '<p>Your name, email address and authentication are managed by your OIDC identity provider. Contact an administrator to suspend access or change role mappings.</p>'
+                . '<form method="post" action="' . HelperFramework::escape(ApplicationUrlFramework::path()) . '">'
+                . '<input type="hidden" name="auth_action" value="oidc_logout">'
+                . '<input type="hidden" name="csrf_token" value="' . HelperFramework::escape((string)($context['page']['csrf_token'] ?? '')) . '">'
+                . '<p>Provider sign-out may also sign you out of other applications.</p><button class="button" type="submit">Sign out of this application and the identity provider</button></form>';
+        }
         $csrfToken = (string)($context['page']['csrf_token'] ?? '');
         $mobileParts = UserManagementService::mobileNumberParts((string)($user['mobile_number'] ?? ''));
 

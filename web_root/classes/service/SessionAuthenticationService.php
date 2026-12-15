@@ -513,6 +513,7 @@ final class SessionAuthenticationService
 
     private function clearAuthenticationState(): void
     {
+        unset($_SESSION['identity_provider_reauth'], $_SESSION['oidc_pending']);
         unset(
             $_SESSION[self::AUTH_USER_ID_KEY],
             $_SESSION[self::AUTH_DEVICE_ID_KEY],

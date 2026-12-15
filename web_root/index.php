@@ -74,6 +74,13 @@ $currentDeviceId = trim((string)$antiFraudService->requestValue('Client-Device-I
 //  User Authentication
 // *********************
 
+// OIDC is a public authentication transaction, including reauthentication after expiry.
+$oidcResponse = (new OidcAuthenticationService())->response($request, $sessionAuthenticationService, $currentDeviceId);
+if ($oidcResponse instanceof ResponseFramework) {
+    eel_index_send_response($oidcResponse);
+    return;
+}
+
 // Check existing session against device id, and log out current user if different device
 $sessionAuthenticationService->invalidateForDeviceMismatch($currentDeviceId);
 

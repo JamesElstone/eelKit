@@ -1,0 +1,7 @@
+{
+  "name": "eelkit/framework",
+  "description": "eelKit portable PHP framework dependencies",
+  "license": "BSD-3-Clause",
+  "require": { "php": ">=8.4", "firebase/php-jwt": "7.3.0" },
+  "config": { "vendor-dir": "third_party", "allow-plugins": false, "sort-packages": true }
+}

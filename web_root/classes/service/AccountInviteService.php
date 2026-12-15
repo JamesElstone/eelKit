@@ -385,6 +385,8 @@ final class AccountInviteService
             return ['success' => false, 'errors' => ['The selected user could not be found.']];
         }
 
+        if (($user['authentication_mode'] ?? 'local') !== 'local') { return ['success' => false, 'errors' => ['External-only users cannot receive local invitations.']]; }
+
         if ((string)($user['account_status'] ?? '') !== 'pending_invitation') {
             return ['success' => false, 'errors' => ['Only pending invitation accounts can be invited.']];
         }

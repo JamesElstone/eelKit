@@ -9,6 +9,45 @@ declare(strict_types=1);
 
 final class UserSessionService
 {
+    public function finalizeAuthentication(
+        SessionAuthenticationService $browser, int $userId, string $deviceId,
+        string $email, ?array $mfa = null, ?array $external = null, ?Closure $audit = null
+    ): array {
+        $session = null;
+        try {
+            $transaction = $external === null ? InterfaceDB::transaction(...) : InterfaceDB::writeTransaction(...);
+            $session = $transaction(function () use ($userId, $deviceId, $email, $external, $audit): array {
+                if ($external !== null) {
+                    $provider = (new IdentityProviderStore())->provider(true);
+                    if (!(bool)$provider['enabled'] || (int)$provider['policy_version'] !== $external['policy_version'] || $external['deadline'] <= time()) { throw new RuntimeException('External authentication expired or policy changed.'); }
+                }
+                $user = InterfaceDB::fetchOne('SELECT * FROM users WHERE id = :id', ['id' => $userId]);
+                if (!is_array($user) || (int)$user['is_active'] !== 1 || ($user['account_status'] ?? 'active') !== 'active'
+                    || (($user['authentication_mode'] ?? 'local') === 'external') !== ($external !== null)) { throw new RuntimeException('Account is not eligible for this authentication method.'); }
+                $result = $this->startAuthenticatedSession($userId, $deviceId, $email);
+                if (IdentityProviderStore::available()) {
+                    InterfaceDB::prepareExecute('DELETE FROM external_sessions WHERE user_id = :id', ['id' => $userId]);
+                    if ($external !== null) {
+                        InterfaceDB::prepareExecute('INSERT INTO external_sessions (user_id, identity_id, session_hash, validated_at, deadline, policy_version, assurance_json, logout_token) VALUES (:user, :identity, :hash, :at, :deadline, :version, :assurance, :logout)', [
+                            'user' => $userId, 'identity' => $external['identity_id'], 'hash' => $result['session_token_hash'], 'at' => time(),
+                            'deadline' => $external['deadline'], 'version' => $external['policy_version'],
+                            'assurance' => json_encode($external['assurance'] ?? [], JSON_THROW_ON_ERROR), 'logout' => $external['logout_token'] ?? null,
+                        ]);
+                        (new IdentityProviderStore())->audit('external_login_succeeded', null, $userId, ['mapping_id' => $external['mapping_id'] ?? null, 'role_id' => (int)$user['role_id']]);
+                    }
+                }
+                if ($audit !== null) { $audit($result); }
+                return $result;
+            });
+            $browser->completeAuthentication($userId, $deviceId, $session['session_token_hash'], $email, $mfa);
+            return $session;
+        } catch (Throwable $e) {
+            $browser->logout();
+            if (is_array($session)) { $this->clearAuthenticatedSession($userId, $session['session_token_hash'], 'forced_logout', 'Authentication finalization failed.'); }
+            throw $e;
+        }
+    }
+
     public function __construct(
         private readonly UserHistoryStore $userHistoryStore = new UserHistoryStore(),
     ) {
@@ -87,6 +126,7 @@ final class UserSessionService
 
     public function validateAuthenticatedSession(int $userId, string $sessionTokenHash, string $deviceId): array
     {
+        if (IdentityProviderStore::available()) { InterfaceDB::prepareExecute('DELETE FROM external_sessions WHERE deadline <= :now', ['now' => time()]); }
         if ($userId <= 0 || trim($sessionTokenHash) === '') {
             return [
                 'valid' => false,
@@ -109,6 +149,17 @@ final class UserSessionService
 
         $currentHash = trim((string)($row['current_session_token_hash'] ?? ''));
         $currentDeviceId = trim((string)($row['current_session_device_id'] ?? ''));
+
+        if (($row['authentication_mode'] ?? 'local') === 'external') {
+            $external = InterfaceDB::fetchOne('SELECT s.*, p.enabled, p.policy_version AS current_policy, i.issuer, i.client_id, p.config_json FROM external_sessions s JOIN identity_providers p ON p.id = s.provider_id JOIN external_identities i ON i.id = s.identity_id AND i.user_id = s.user_id WHERE s.user_id = :id', ['id' => $userId]);
+            $settings = is_array($external) ? json_decode($external['config_json'], true, 32, JSON_THROW_ON_ERROR) : [];
+            if (!is_array($external) || !(bool)$external['enabled'] || (int)$external['deadline'] <= time()
+                || (int)$external['policy_version'] !== (int)$external['current_policy']
+                || !hash_equals($external['session_hash'], $sessionTokenHash)
+                || $external['issuer'] !== ($settings['issuer'] ?? '') || $external['client_id'] !== ($settings['client_id'] ?? '')) {
+                return ['valid' => false, 'logout_notice' => $this->buildLogoutNotice(null)];
+            }
+        }
 
         if ($currentHash === '' || !hash_equals($currentHash, $sessionTokenHash) || $currentDeviceId !== trim($deviceId)) {
             return [
@@ -187,6 +238,7 @@ final class UserSessionService
                 'current_session_token_hash' => $sessionTokenHash,
             ]
         );
+        if (IdentityProviderStore::available()) { InterfaceDB::prepareExecute('DELETE FROM external_sessions WHERE user_id = :id AND session_hash = :hash', ['id' => $userId, 'hash' => $sessionTokenHash]); }
     }
 
     private function buildLogoutNotice(?array $currentSessionRow): array
@@ -240,6 +292,7 @@ final class UserSessionService
                 email_address,
                 mobile_number,
                 password_hash,
+                ' . (InterfaceDB::columnExists('users', 'authentication_mode') ? 'authentication_mode,' : "'local' AS authentication_mode,") . '
                 is_active,
                 role_id,
                 current_session_token_hash,

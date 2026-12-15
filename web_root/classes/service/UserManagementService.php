@@ -563,6 +563,7 @@ final class UserManagementService
         }
 
         $targetUser = $this->userAuthenticationService->userById($targetUserId);
+        if (($targetUser['authentication_mode'] ?? 'local') !== 'local') { return ['success' => false, 'errors' => ['This external account cannot enter local account setup.']]; }
         if ($targetUser === null || (string)($targetUser['account_status'] ?? '') !== 'pending_invitation') {
             return ['success' => false, 'errors' => ['The selected pending invited user could not be found.']];
         }
@@ -699,6 +700,7 @@ final class UserManagementService
         }
 
         $targetUser = $this->userAuthenticationService->userById($targetUserId);
+        if (($targetUser['authentication_mode'] ?? 'local') !== 'local') { return ['success' => false, 'errors' => ['This external account cannot enter local account setup.']]; }
         if ($targetUser === null || (string)($targetUser['account_status'] ?? '') !== 'archived') {
             return ['success' => false, 'errors' => ['The selected deleted user could not be found.']];
         }
@@ -858,6 +860,7 @@ final class UserManagementService
         }
 
         $targetUser = $this->userAuthenticationService->userById($targetUserId);
+        if (($targetUser['authentication_mode'] ?? 'local') !== 'local') { return ['success' => false, 'errors' => ['This external account cannot enter local account setup.']]; }
         $previousOtpRequired = (int)($targetUser['otp_required'] ?? 1) === 1;
         $result = $this->userAuthenticationService->setOtpRequired($targetUserId, $otpRequired);
 

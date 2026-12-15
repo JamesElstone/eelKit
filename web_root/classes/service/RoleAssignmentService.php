@@ -98,6 +98,7 @@ final class RoleAssignmentService
         }
 
         $targetUser = $this->userAuthenticationService->userById($targetUserId);
+        if (($targetUser['authentication_mode'] ?? 'local') !== 'local') { return ['success' => false, 'errors' => ['External user roles are controlled by identity-provider mappings.']]; }
         if ($targetUser === null) {
             return ['success' => false, 'errors' => ['The selected user could not be found.']];
         }
@@ -148,11 +149,15 @@ final class RoleAssignmentService
             return ['success' => false, 'errors' => ['The selected card could not be found.']];
         }
 
-        if ($allowed) {
-            $this->roleRepository->allowCardForRole($roleId, $cardKey);
-        } else {
-            $this->roleRepository->denyCardForRole($roleId, $cardKey);
-        }
+        InterfaceDB::transaction(function () use ($actorUserId, $roleId, $cardKey, $allowed): void {
+            if ($allowed) { $this->roleRepository->allowCardForRole($roleId, $cardKey); }
+            else { $this->roleRepository->denyCardForRole($roleId, $cardKey); }
+            if (IdentityProviderStore::available()) {
+                $identity = new IdentityProviderStore();
+                $identity->bumpPolicy();
+                $identity->audit('role_permission_changed', $actorUserId, null, ['role_id' => $roleId, 'card_key' => $cardKey, 'allowed' => $allowed]);
+            }
+        });
 
         return ['success' => true, 'errors' => []];
     }

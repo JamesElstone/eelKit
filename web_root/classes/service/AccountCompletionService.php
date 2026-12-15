@@ -275,6 +275,9 @@ final class AccountCompletionService
             return false;
         }
 
+        $user = $this->userAuthenticationService->userById((int)($invite['user_id'] ?? 0));
+        if (($user['authentication_mode'] ?? 'local') !== 'local') { return false; }
+
         if ((string)($invite['purpose'] ?? '') !== AccountInviteService::PURPOSE_ACCOUNT_COMPLETION) {
             return false;
         }

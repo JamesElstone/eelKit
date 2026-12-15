@@ -25,6 +25,8 @@ final class AuthController
         ?array $bootstrapState = null
     ): ?ResponseFramework {
         $authAction = trim((string)$request->input('auth_action', ''));
+        $externalResponse = (new OidcAuthenticationService())->response($request, $this->sessionAuthenticationService, $currentDeviceId);
+        if ($externalResponse instanceof ResponseFramework) { return $externalResponse; }
 
         if ($authAction === 'logout') {
             return $this->logoutResponse($request, $currentDeviceId, $requiresInitialUserSetup);

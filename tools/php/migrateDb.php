@@ -95,6 +95,8 @@ function eel_migration_database_has_no_application_tables(): bool
 function eel_migration_application_tables(): array
 {
     return [
+        'identity_providers', 'external_identities', 'imported_roles',
+        'external_sessions', 'identity_audit', 'identity_rate_limits',
         'roles',
         'mobile_country_codes',
         'users',

@@ -17,6 +17,7 @@ final class _current_usersCard extends CardBaseFramework
     public function services(): array
     {
         return [
+            ['key' => 'external_users', 'service' => ExternalIdentityService::class, 'method' => 'descriptions', 'params' => [':auth.user_id']],
             [
                 'key' => 'current_users_dashboard',
                 'service' => UserManagementService::class,
@@ -130,6 +131,13 @@ final class _current_usersCard extends CardBaseFramework
 
     private function roleSelectHtml(array $context, array $user): string
     {
+        if (($user['authentication_mode'] ?? 'local') === 'external') {
+            $description = $context['services']['external_users'][(int)$user['id']] ?? [];
+            $mapping = $description['decision']['mapping_id'] ?? null;
+            return '<span class="badge info">OIDC managed</span> ' . HelperFramework::escape((string)($user['role_label'] ?? ''))
+                . '<br>Last sign-in mapping: ' . ($mapping === null ? 'restricted default' : '#' . (int)$mapping)
+                . '<br>' . HelperFramework::escape((string)($description['issuer'] ?? ''));
+        }
         $userId = max(0, (int)($user['id'] ?? 0));
         if ($userId <= 0) {
             return '';
@@ -170,6 +178,7 @@ final class _current_usersCard extends CardBaseFramework
 
     private function otpRequiredSelectHtml(array $context, array $user): string
     {
+        if (($user['authentication_mode'] ?? 'local') === 'external') { return '<span class="badge info">OIDC managed</span> ' . HelperFramework::escape((string)($user['role_label'] ?? '')); }
         $userId = max(0, (int)($user['id'] ?? 0));
         if ($userId <= 0) {
             return '';
@@ -203,6 +212,14 @@ final class _current_usersCard extends CardBaseFramework
         $enableState = (int)($user['is_active'] ?? 0) === 1 ? '0' : '1';
         $enableLabel = $enableState === '1' ? 'Enable' : 'Disable';
         $isPendingInvitation = (string)($user['account_status'] ?? '') === 'pending_invitation';
+        if (($user['authentication_mode'] ?? 'local') === 'external') {
+            return '<form method="post" action="' . HelperFramework::escape(ApplicationUrlFramework::page('users')) . '" data-ajax="true">'
+                . $cards . '<input type="hidden" name="action" value="users-toggle-user">'
+                . '<input type="hidden" name="csrf_token" value="' . HelperFramework::escape($csrfToken) . '">'
+                . '<input type="hidden" name="target_user_id" value="' . $userId . '">'
+                . '<input type="hidden" name="target_state" value="' . $enableState . '">'
+                . '<button class="button" type="submit">' . $enableLabel . '</button></form>';
+        }
         $toggleButton = $isCurrentUser && $enableState === '0'
             ? '<button class="button primary disabled" type="button" aria-disabled="true">Disable</button>'
             : '<button class="button primary" type="submit">' . HelperFramework::escape($enableLabel) . '</button>';

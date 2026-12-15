@@ -45,6 +45,18 @@ final class AuthPageRenderer
         return $this->loginPage($sessionAuthenticationService, $errors);
     }
 
+    private function providerSignInForm(SessionAuthenticationService $session): string
+    {
+        if (!IdentityProviderStore::available()) { return ''; }
+        $provider = (new IdentityProviderStore())->provider();
+        if (!(bool)$provider['enabled']) { return ''; }
+        $label = (string)($provider['settings']['label'] ?? 'OIDC');
+        return '<form method="post" action="' . HelperFramework::escape(ApplicationUrlFramework::path()) . '" class="auth-form">'
+            . '<input type="hidden" name="auth_action" value="oidc_start">'
+            . '<input type="hidden" name="csrf_token" value="' . HelperFramework::escape($session->csrfToken()) . '">'
+            . '<button class="auth-button" type="submit">Sign in with ' . HelperFramework::escape($label) . '</button></form>';
+    }
+
     public function loginPage(
         SessionAuthenticationService $sessionAuthenticationService,
         array $errors = [],
@@ -74,7 +86,7 @@ final class AuthPageRenderer
                 <input class="auth-input" id="password" name="password" type="password" autocomplete="current-password" maxlength="4096" required>
                 ' . $countdownHtml . '
                 <button class="auth-button" type="submit"' . (($retryAfterSeconds > 0 && !$isLocked) ? ' disabled data-login-submit-disabled="true"' : '') . '>Continue</button>
-            </form>'
+            </form>' . $this->providerSignInForm($sessionAuthenticationService)
         );
     }
 

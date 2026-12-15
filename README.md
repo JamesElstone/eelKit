@@ -2,7 +2,7 @@
 
 eelKit is a small PHP application framework for building authenticated internal tools quickly. It currently ships with a working account area, role/card permissions, MFA setup, session/device checks, audit history, anti-fraud request metadata, and a lightweight card/page rendering model.
 
-The project is deliberately simple: no package manager is required for the current codebase, the web entrypoint is plain PHP, and the included test runner can be executed directly with PHP.
+The project is deliberately simple: no package manager is required on running installations, the web entrypoint is plain PHP, and the included test runner can be executed directly with PHP. Locked PHP JWT dependencies are bundled under `third_party/`; deploy that directory alongside `web_root`.
 
 Applications may also be hosted beneath a configured URL path such as `/reports/`.
 The default remains `/`; no directory moves are required. See
@@ -16,6 +16,7 @@ runner; no additional package manager or browser dependency is required.
 - Password hashing with Argon2id and a server-side pepper.
 - Time-based one-time password MFA setup and verification (supports FreeOTP).
 - Session regeneration, CSRF protection, AJAX nonce protection, and device-bound session checks.
+- Configurable OIDC sign-in, external-only accounts and local role mapping, with an optional Keycloak role-import adapter. See [OIDC Identity Provider setup](docs/oidc-identity-provider.md).
 - Role based access to page cards, including a built-in Admin role.
 - User login history and account audit tables.
 - Centralised request, response, page, card, action, configuration, and database helper classes.
@@ -32,7 +33,7 @@ The settings area includes cards for invitation templates, external base URL and
 ## Requirements
 
 - PHP 8.4 or newer is recommended.
-- PHP extensions: `pdo`, `pdo_odbc` or another PDO driver that matches your DSN, `mbstring`, `json`, and `session`.
+- PHP extensions: `pdo`, `pdo_odbc` or another PDO driver that matches your DSN, `mbstring`, `json`, and `session`. OIDC additionally uses standard PHP `curl` and `openssl` support.
 - MariaDB 10.11 or compatible MySQL/MariaDB server.
 - A web server that can serve `web_root` as the document root.
 
